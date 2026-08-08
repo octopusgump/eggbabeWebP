@@ -1,0 +1,17 @@
+.DS_Store
+.build/
+.swiftpm/
+dist/
+
+# Local editor state
+.vscode/
+*.xcuserstate
+xcuserdata/
+
+# Local configuration and signing credentials
+.env
+.env.*
+*.p12
+*.cer
+*.mobileprovision
+AuthKey_*.p8
