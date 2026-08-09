@@ -21,6 +21,7 @@ struct ContentView: View {
           header
           dropZone
           profileCard
+          layoutCard
           if !model.jobs.isEmpty {
             previewCard
             outputCard
@@ -32,7 +33,7 @@ struct ContentView: View {
     }
     .foregroundStyle(ink)
     .sheet(item: $previewedJob) { job in
-      ImagePreviewSheet(job: job)
+      ImagePreviewSheet(job: job, outputLayout: model.outputLayout)
     }
   }
 
@@ -128,7 +129,7 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, minHeight: 52)
           }
           .buttonStyle(ProfileOptionStyle(isSelected: model.profile == profile))
-          .disabled(model.isConverting)
+          .disabled(model.isConverting || model.outputLayout == .miniProgramPanorama)
           .help(profile.detail)
           .accessibilityAddTraits(model.profile == profile ? .isSelected : [])
         }
@@ -141,6 +142,72 @@ struct ContentView: View {
         .font(.system(size: 13))
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
+    }
+    .cardStyle(hairline: hairline)
+  }
+
+  private var layoutCard: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(alignment: .firstTextBaseline) {
+        Text("输出尺寸")
+          .font(.system(size: 17, weight: .semibold))
+        Spacer()
+        if model.outputLayout == .miniProgramPanorama {
+          Label("本机处理", systemImage: "lock.shield")
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+        }
+      }
+
+      HStack(spacing: 10) {
+        ForEach(OutputLayout.allCases) { layout in
+          Button {
+            model.outputLayout = layout
+          } label: {
+            HStack(spacing: 10) {
+              Image(systemName: layout == .original ? "photo" : "rectangle.expand.vertical")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(model.outputLayout == layout ? actionBlue : Color.secondary)
+              VStack(alignment: .leading, spacing: 3) {
+                Text(layout.title)
+                  .font(.system(size: 14, weight: .semibold))
+                Text(layout.shortLabel)
+                  .font(.system(size: 11, weight: .medium, design: .rounded))
+                  .foregroundStyle(.secondary)
+              }
+              Spacer(minLength: 4)
+              Image(systemName: model.outputLayout == layout ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(model.outputLayout == layout ? actionBlue : Color.secondary)
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 62)
+          }
+          .buttonStyle(LayoutOptionStyle(isSelected: model.outputLayout == layout))
+          .disabled(model.isConverting)
+          .help(layout.detail)
+          .accessibilityAddTraits(model.outputLayout == layout ? .isSelected : [])
+        }
+      }
+
+      HStack(alignment: .top, spacing: 8) {
+        Image(systemName: model.outputLayout == .miniProgramPanorama ? "sparkles" : "info.circle")
+          .foregroundStyle(model.outputLayout == .miniProgramPanorama ? actionBlue : Color.secondary)
+        Text(model.outputLayout.detail)
+          .font(.system(size: 13))
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+
+      if model.outputLayout == .miniProgramPanorama {
+        Text("接近 16:9 的图片会完整保留，并自动补充约 42 px 的上下画面；此预设固定使用 Q82。")
+          .font(.system(size: 12))
+          .foregroundStyle(.secondary)
+          .padding(.horizontal, 12)
+          .padding(.vertical, 9)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .background(actionBlue.opacity(0.07))
+          .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+      }
     }
     .cardStyle(hairline: hairline)
   }
@@ -171,7 +238,7 @@ struct ContentView: View {
           spacing: 14
         ) {
           ForEach(model.jobs) { job in
-            PreviewTile(job: job, actionBlue: actionBlue) {
+            PreviewTile(job: job, outputLayout: model.outputLayout, actionBlue: actionBlue) {
               previewedJob = job
             }
           }
@@ -277,8 +344,31 @@ private struct ProfileOptionStyle: ButtonStyle {
   }
 }
 
+private struct LayoutOptionStyle: ButtonStyle {
+  let isSelected: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .foregroundStyle(Color.primary)
+      .background(
+        isSelected ? Color.accentColor.opacity(0.075) : Color(nsColor: .windowBackgroundColor)
+      )
+      .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+          .stroke(
+            isSelected ? Color.accentColor.opacity(0.45) : Color(nsColor: .separatorColor).opacity(0.55),
+            lineWidth: 1
+          )
+      }
+      .scaleEffect(configuration.isPressed ? 0.985 : 1)
+      .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+  }
+}
+
 private struct PreviewTile: View {
   let job: ImageJob
+  let outputLayout: OutputLayout
   let actionBlue: Color
   let onPreview: () -> Void
 
@@ -286,12 +376,21 @@ private struct PreviewTile: View {
     Button(action: onPreview) {
       VStack(alignment: .leading, spacing: 7) {
         ZStack {
-          PreviewBackdrop(hasTransparency: job.metadata.hasAlpha)
-          ThumbnailImage(url: job.inputURL, maxPixelSize: 360)
-            .padding(8)
+          PreviewBackdrop(
+            hasTransparency: outputLayout == .original && job.metadata.hasAlpha
+          )
+          if outputLayout == .miniProgramPanorama {
+            SmartFillThumbnail(url: job.inputURL, maxPixelSize: 480)
+          } else {
+            ThumbnailImage(url: job.inputURL, maxPixelSize: 360)
+              .padding(8)
+          }
         }
         .frame(maxWidth: .infinity)
-        .aspectRatio(4 / 3, contentMode: .fit)
+        .aspectRatio(
+          outputLayout == .miniProgramPanorama ? 2823 / 1672 : 4 / 3,
+          contentMode: .fit
+        )
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
           RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -306,7 +405,11 @@ private struct PreviewTile: View {
           .lineLimit(1)
 
         HStack(spacing: 4) {
-          Text("\(job.metadata.width) × \(job.metadata.height)")
+          if outputLayout == .miniProgramPanorama {
+            Text("\(job.metadata.width)×\(job.metadata.height) → 2823×1672")
+          } else {
+            Text("\(job.metadata.width) × \(job.metadata.height)")
+          }
           Spacer(minLength: 4)
           Text(ByteCountFormatter.string(fromByteCount: job.metadata.fileSize, countStyle: .file))
         }
@@ -316,7 +419,7 @@ private struct PreviewTile: View {
     }
     .buttonStyle(.plain)
     .help(
-      "\(job.inputURL.lastPathComponent)\n\(job.metadata.width) × \(job.metadata.height) · \(job.metadata.hasAlpha ? "透明" : "不透明")\n点击放大预览"
+      "\(job.inputURL.lastPathComponent)\n\(job.metadata.width) × \(job.metadata.height) · \(job.metadata.hasAlpha ? "透明" : "不透明")\n\(outputLayout == .miniProgramPanorama ? "将智能补边为 2823 × 1672 不透明 WebP" : "保持原尺寸")\n点击放大预览"
     )
     .accessibilityLabel("预览 \(job.inputURL.lastPathComponent)")
     .accessibilityHint("打开大图预览")
@@ -354,6 +457,7 @@ private struct PreviewTile: View {
 
 private struct ImagePreviewSheet: View {
   let job: ImageJob
+  let outputLayout: OutputLayout
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
@@ -364,7 +468,9 @@ private struct ImagePreviewSheet: View {
             .font(.system(size: 17, weight: .semibold))
             .lineLimit(1)
           Text(
-            "\(job.metadata.width) × \(job.metadata.height) · \(job.metadata.hasAlpha ? "透明" : "不透明") · \(ByteCountFormatter.string(fromByteCount: job.metadata.fileSize, countStyle: .file))"
+            outputLayout == .miniProgramPanorama
+              ? "智能补边预览 · 2823 × 1672 · 不透明 WebP · Q82"
+              : "\(job.metadata.width) × \(job.metadata.height) · \(job.metadata.hasAlpha ? "透明" : "不透明") · \(ByteCountFormatter.string(fromByteCount: job.metadata.fileSize, countStyle: .file))"
           )
           .font(.system(size: 12))
           .foregroundStyle(.secondary)
@@ -375,10 +481,15 @@ private struct ImagePreviewSheet: View {
       }
 
       ZStack {
-        PreviewBackdrop(hasTransparency: job.metadata.hasAlpha)
-        ThumbnailImage(url: job.inputURL, maxPixelSize: 1_600)
-          .padding(24)
+        PreviewBackdrop(hasTransparency: outputLayout == .original && job.metadata.hasAlpha)
+        if outputLayout == .miniProgramPanorama {
+          SmartFillThumbnail(url: job.inputURL, maxPixelSize: 2_000)
+        } else {
+          ThumbnailImage(url: job.inputURL, maxPixelSize: 1_600)
+            .padding(24)
+        }
       }
+      .aspectRatio(outputLayout == .miniProgramPanorama ? 2823 / 1672 : nil, contentMode: .fit)
       .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
       .overlay {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -408,6 +519,32 @@ private struct ThumbnailImage: View {
     }
     .task(id: "\(url.path)#\(maxPixelSize)") {
       thumbnail = await ThumbnailCache.shared.thumbnail(for: url, maxPixelSize: maxPixelSize)
+    }
+  }
+}
+
+private struct SmartFillThumbnail: View {
+  let url: URL
+  let maxPixelSize: Int
+  @State private var thumbnail: CGImage?
+
+  var body: some View {
+    ZStack {
+      Color.white
+      if let thumbnail {
+        Image(decorative: thumbnail, scale: 1)
+          .resizable()
+          .scaledToFit()
+      } else {
+        ProgressView()
+          .controlSize(.small)
+      }
+    }
+    .task(id: "smart-fill#\(url.path)#\(maxPixelSize)") {
+      thumbnail = await SmartFillPreviewCache.shared.preview(
+        for: url,
+        maxPixelWidth: maxPixelSize
+      )
     }
   }
 }
@@ -488,6 +625,31 @@ private actor ThumbnailCache {
 
     cache.setObject(ThumbnailBox(thumbnail), forKey: key)
     return thumbnail
+  }
+}
+
+private actor SmartFillPreviewCache {
+  static let shared = SmartFillPreviewCache()
+  private let cache = NSCache<NSString, ThumbnailBox>()
+
+  func preview(for url: URL, maxPixelWidth: Int) -> CGImage? {
+    let key = "smart-fill#\(url.path)#\(maxPixelWidth)" as NSString
+    if let cached = cache.object(forKey: key) {
+      return cached.image
+    }
+
+    let width = max(64, maxPixelWidth)
+    let height = max(1, Int((Double(width) * 1672 / 2823).rounded()))
+    guard
+      let preview = try? SmartFillRenderer.renderedImage(
+        inputURL: url,
+        targetSize: PixelSize(width: width, height: height)
+      )
+    else {
+      return nil
+    }
+    cache.setObject(ThumbnailBox(preview), forKey: key)
+    return preview
   }
 }
 

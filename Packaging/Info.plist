@@ -6,20 +6,22 @@
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
     <string>eggbabeWebP</string>
-    <key>CFBundleExecutable</key>
-    <string>eggbabeWebP</string>
+	<key>CFBundleExecutable</key>
+	<string>eggbabeWebP</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
     <key>CFBundleIdentifier</key>
     <string>com.eggbabe.webp</string>
-    <key>CFBundleInfoDictionaryVersion</key>
+	<key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
     <string>eggbabeWebP</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.1</string>
+	<key>CFBundleVersion</key>
+	<string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSHighResolutionCapable</key>

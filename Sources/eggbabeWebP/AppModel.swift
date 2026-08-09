@@ -33,6 +33,13 @@ final class AppModel: ObservableObject {
   @Published var profile: ConversionProfile {
     didSet { UserDefaults.standard.set(profile.rawValue, forKey: Self.profileKey) }
   }
+  @Published var outputLayout: OutputLayout = .original {
+    didSet {
+      if outputLayout == .miniProgramPanorama, profile != .balanced {
+        profile = .balanced
+      }
+    }
+  }
   @Published var includeSubfolders = true
   @Published var outputDirectory: URL?
   @Published var isScanning = false
@@ -252,7 +259,8 @@ final class AppModel: ObservableObject {
         inputURL: job.inputURL,
         outputURL: outputURL,
         inputMetadata: job.metadata,
-        profile: profile
+        profile: profile,
+        outputLayout: outputLayout
       )
 
       let result = await Task.detached {
