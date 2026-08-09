@@ -19,11 +19,10 @@ struct ContentView: View {
       ScrollView {
         VStack(spacing: 17) {
           header
-          dropZone
-          profileCard
+          topWorkspace
+          compressionCard
           layoutCard
           if !model.jobs.isEmpty {
-            previewCard
             outputCard
           }
           actionBar
@@ -33,7 +32,11 @@ struct ContentView: View {
     }
     .foregroundStyle(ink)
     .sheet(item: $previewedJob) { job in
-      ImagePreviewSheet(job: job, outputLayout: model.outputLayout)
+      ImagePreviewSheet(
+        job: job,
+        outputLayout: model.outputLayout,
+        outputFormat: model.outputFormat
+      )
     }
   }
 
@@ -51,7 +54,7 @@ struct ContentView: View {
         Text("eggbabeWebP")
           .font(.system(size: 28, weight: .semibold))
           .tracking(-0.28)
-        Text("把 PNG 安全地转换成更轻的 WebP")
+        Text("压缩 PNG、JPEG，或转换为更轻的 WebP")
           .font(.system(size: 14))
           .foregroundStyle(.secondary)
       }
@@ -65,48 +68,107 @@ struct ContentView: View {
     }
   }
 
-  private var dropZone: some View {
-    VStack(spacing: 16) {
+  private var topWorkspace: some View {
+    GeometryReader { proxy in
+      let controlsWidth = max(190, floor((proxy.size.width - 12) * 0.25))
+      HStack(spacing: 12) {
+        importPanel
+          .frame(width: controlsWidth)
+        Group {
+          if model.jobs.isEmpty {
+            dropSurface
+          } else {
+            previewCard
+          }
+        }
+        .frame(maxWidth: .infinity)
+      }
+      .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted, perform: model.handleDrop)
+    }
+    .frame(height: model.jobs.isEmpty ? 245 : 310)
+  }
+
+  private var importPanel: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Label("添加图片", systemImage: "plus.rectangle.on.folder")
+        .font(.system(size: 17, weight: .semibold))
+
+      Text("PNG · JPG · JPEG")
+        .font(.system(size: 12, weight: .medium, design: .rounded))
+        .foregroundStyle(.secondary)
+
+      Spacer(minLength: 4)
+
+      Button(action: model.chooseImages) {
+        Label("选择图片", systemImage: "photo.on.rectangle")
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(SecondaryPillStyle(color: actionBlue))
+
+      Button(action: model.chooseFolder) {
+        Label("选择文件夹", systemImage: "folder")
+          .frame(maxWidth: .infinity)
+      }
+      .buttonStyle(SecondaryPillStyle(color: actionBlue))
+
+      Divider()
+
+      HStack(alignment: .top, spacing: 5) {
+        Toggle("同时查找子文件夹", isOn: $model.includeSubfolders)
+          .toggleStyle(.checkbox)
+          .fixedSize(horizontal: false, vertical: true)
+        Image(systemName: "info.circle")
+          .foregroundStyle(.secondary)
+          .help("打开后，会继续查找所选文件夹里面每一层文件夹中的 PNG、JPG 和 JPEG；关闭后，只处理当前这一层。")
+      }
+      .font(.system(size: 12))
+    }
+    .padding(17)
+    .frame(maxHeight: .infinity)
+    .background(Color(nsColor: .controlBackgroundColor))
+    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    .overlay {
+      RoundedRectangle(cornerRadius: 18, style: .continuous)
+        .stroke(hairline, lineWidth: 1)
+    }
+  }
+
+  private var dropSurface: some View {
+    VStack(spacing: 14) {
       Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "photo.on.rectangle.angled")
         .font(.system(size: 38, weight: .regular))
         .foregroundStyle(actionBlue)
       VStack(spacing: 5) {
-        Text("把 PNG 或文件夹拖到这里")
+        Text("把 PNG、JPG 或文件夹拖到这里")
           .font(.system(size: 21, weight: .semibold))
-        Text(model.isScanning ? "正在读取图片…" : "原始 PNG 不会被移动或删除")
+        Text(model.isScanning ? "正在读取图片…" : "原始图片不会被移动或删除")
           .font(.system(size: 14))
           .foregroundStyle(.secondary)
       }
-      HStack(spacing: 12) {
-        Button("选择图片", action: model.chooseImages)
-          .buttonStyle(SecondaryPillStyle(color: actionBlue))
-        Button("选择文件夹", action: model.chooseFolder)
-          .buttonStyle(SecondaryPillStyle(color: actionBlue))
-      }
-      HStack(spacing: 6) {
-        Toggle("同时查找里面的子文件夹", isOn: $model.includeSubfolders)
-          .toggleStyle(.checkbox)
-        Image(systemName: "info.circle")
-          .foregroundStyle(.secondary)
-          .help("打开后，会继续查找所选文件夹里面每一层文件夹中的 PNG；关闭后，只处理当前这一层。")
-      }
-      .font(.system(size: 14))
     }
     .frame(maxWidth: .infinity)
-    .padding(.vertical, 28)
+    .frame(maxHeight: .infinity)
     .background(Color(nsColor: .controlBackgroundColor))
     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     .overlay {
       RoundedRectangle(cornerRadius: 18, style: .continuous)
         .stroke(isDropTargeted ? actionBlue : hairline, lineWidth: isDropTargeted ? 2 : 1)
     }
-    .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted, perform: model.handleDrop)
   }
 
-  private var profileCard: some View {
+  private var compressionCard: some View {
+    VStack(spacing: 17) {
+      formatSection
+      Divider()
+      profileSection
+    }
+    .cardStyle(hairline: hairline)
+  }
+
+  private var formatSection: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(alignment: .firstTextBaseline) {
-        Text("转换方案")
+        Text("输出格式")
           .font(.system(size: 17, weight: .semibold))
         Spacer()
         Text("自动记住选择")
@@ -114,36 +176,107 @@ struct ContentView: View {
           .foregroundStyle(.secondary)
       }
 
-      HStack(spacing: 4) {
-        ForEach(ConversionProfile.selectorOrder) { profile in
+      HStack(spacing: 10) {
+        ForEach(OutputFormat.allCases) { format in
           Button {
-            model.profile = profile
+            model.outputFormat = format
           } label: {
-            VStack(spacing: 3) {
-              Text(profile.title)
-                .font(.system(size: 13, weight: .semibold))
-              Text(profile.qualityLabel)
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(model.profile == profile ? actionBlue : Color.secondary)
+            HStack(spacing: 10) {
+              Image(systemName: format.systemImage)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(model.outputFormat == format ? actionBlue : Color.secondary)
+              VStack(alignment: .leading, spacing: 3) {
+                Text(format.title)
+                  .font(.system(size: 14, weight: .semibold))
+                Text(format.summary)
+                  .font(.system(size: 11))
+                  .foregroundStyle(.secondary)
+              }
+              Spacer(minLength: 4)
+              Image(systemName: model.outputFormat == format ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(model.outputFormat == format ? actionBlue : Color.secondary)
             }
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 62)
           }
-          .buttonStyle(ProfileOptionStyle(isSelected: model.profile == profile))
-          .disabled(model.isConverting || model.outputLayout == .miniProgramPanorama)
-          .help(profile.detail)
-          .accessibilityAddTraits(model.profile == profile ? .isSelected : [])
+          .buttonStyle(LayoutOptionStyle(isSelected: model.outputFormat == format))
+          .disabled(model.isConverting)
+          .accessibilityAddTraits(model.outputFormat == format ? .isSelected : [])
         }
       }
-      .padding(4)
-      .background(Color(nsColor: .windowBackgroundColor))
-      .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+  }
 
-      Text(model.profile.detail)
+  private var profileSection: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(alignment: .firstTextBaseline) {
+        Text("压缩质量")
+          .font(.system(size: 17, weight: .semibold))
+        Spacer()
+        Text("自动记住选择")
+          .font(.system(size: 12))
+          .foregroundStyle(.secondary)
+      }
+
+      if model.outputFormat == .png {
+        HStack(spacing: 10) {
+          Image(systemName: "checkmark.seal.fill")
+            .font(.system(size: 20, weight: .medium))
+            .foregroundStyle(actionBlue)
+          VStack(alignment: .leading, spacing: 3) {
+            Text("无损压缩")
+              .font(.system(size: 14, weight: .semibold))
+            Text("保留像素与透明通道")
+              .font(.system(size: 11))
+              .foregroundStyle(.secondary)
+          }
+          Spacer()
+          Text("PNG")
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundStyle(actionBlue)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(actionBlue.opacity(0.08), in: Capsule())
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, minHeight: 62)
+        .background(actionBlue.opacity(0.055))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay {
+          RoundedRectangle(cornerRadius: 13, style: .continuous)
+            .stroke(actionBlue.opacity(0.35), lineWidth: 1)
+        }
+      } else {
+        HStack(spacing: 4) {
+          ForEach(ConversionProfile.selectorOrder) { profile in
+            Button {
+              model.profile = profile
+            } label: {
+              VStack(spacing: 3) {
+                Text(profile.title)
+                  .font(.system(size: 13, weight: .semibold))
+                Text(profile.qualityLabel)
+                  .font(.system(size: 11, weight: .medium, design: .rounded))
+                  .foregroundStyle(model.profile == profile ? actionBlue : Color.secondary)
+              }
+              .frame(maxWidth: .infinity, minHeight: 52)
+            }
+            .buttonStyle(ProfileOptionStyle(isSelected: model.profile == profile))
+            .disabled(model.isConverting || model.outputLayout == .miniProgramPanorama)
+            .help(model.outputFormat.profileDetail(profile))
+            .accessibilityAddTraits(model.profile == profile ? .isSelected : [])
+          }
+        }
+        .padding(4)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+      }
+
+      Text(model.profileDetail)
         .font(.system(size: 13))
         .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
     }
-    .cardStyle(hairline: hairline)
   }
 
   private var layoutCard: some View {
@@ -192,14 +325,18 @@ struct ContentView: View {
       HStack(alignment: .top, spacing: 8) {
         Image(systemName: model.outputLayout == .miniProgramPanorama ? "sparkles" : "info.circle")
           .foregroundStyle(model.outputLayout == .miniProgramPanorama ? actionBlue : Color.secondary)
-        Text(model.outputLayout.detail)
+        Text("\(model.outputLayout.detail) 输出格式：\(model.outputFormat.title)。")
           .font(.system(size: 13))
           .foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
 
       if model.outputLayout == .miniProgramPanorama {
-        Text("接近 16:9 的图片会完整保留，并自动补充约 42 px 的上下画面；此预设固定使用 Q82。")
+        Text(
+          model.outputFormat.supportsQualitySelection
+            ? "接近 16:9 的图片会完整保留，并自动补充约 42 px 的上下画面；此预设固定使用 Q82。"
+            : "接近 16:9 的图片会完整保留，并自动补充约 42 px 的上下画面；PNG 使用无损压缩。"
+        )
           .font(.system(size: 12))
           .foregroundStyle(.secondary)
           .padding(.horizontal, 12)
@@ -238,7 +375,12 @@ struct ContentView: View {
           spacing: 14
         ) {
           ForEach(model.jobs) { job in
-            PreviewTile(job: job, outputLayout: model.outputLayout, actionBlue: actionBlue) {
+            PreviewTile(
+              job: job,
+              outputLayout: model.outputLayout,
+              outputFormat: model.outputFormat,
+              actionBlue: actionBlue
+            ) {
               previewedJob = job
             }
           }
@@ -289,7 +431,7 @@ struct ContentView: View {
             }
             Image(systemName: "info.circle")
               .foregroundStyle(.secondary)
-              .help("WebP 相比 PNG 通常为您节省 80–92% 的空间。")
+              .help(savingHelpText)
           }
           if !model.statusMessage.isEmpty, model.actualSavingPercent != nil {
             Text(model.statusMessage)
@@ -320,6 +462,17 @@ struct ContentView: View {
     .overlay {
       RoundedRectangle(cornerRadius: 18, style: .continuous)
         .stroke(hairline, lineWidth: 1)
+    }
+  }
+
+  private var savingHelpText: String {
+    switch model.outputFormat {
+    case .webP:
+      "WebP 相比 PNG 通常可明显节省空间；实际结果取决于图片内容与透明度。"
+    case .jpeg:
+      "JPEG 对照片通常压缩效果较好；数值越高表示输出文件越小。"
+    case .png:
+      "PNG 为无损重新编码；复杂图片可能只节省少量空间，JPEG 转 PNG 也可能变大。"
     }
   }
 }
@@ -369,6 +522,7 @@ private struct LayoutOptionStyle: ButtonStyle {
 private struct PreviewTile: View {
   let job: ImageJob
   let outputLayout: OutputLayout
+  let outputFormat: OutputFormat
   let actionBlue: Color
   let onPreview: () -> Void
 
@@ -377,7 +531,8 @@ private struct PreviewTile: View {
       VStack(alignment: .leading, spacing: 7) {
         ZStack {
           PreviewBackdrop(
-            hasTransparency: outputLayout == .original && job.metadata.hasAlpha
+            hasTransparency: outputFormat != .jpeg && outputLayout == .original
+              && job.metadata.hasAlpha
           )
           if outputLayout == .miniProgramPanorama {
             SmartFillThumbnail(url: job.inputURL, maxPixelSize: 480)
@@ -419,7 +574,7 @@ private struct PreviewTile: View {
     }
     .buttonStyle(.plain)
     .help(
-      "\(job.inputURL.lastPathComponent)\n\(job.metadata.width) × \(job.metadata.height) · \(job.metadata.hasAlpha ? "透明" : "不透明")\n\(outputLayout == .miniProgramPanorama ? "将智能补边为 2823 × 1672 不透明 WebP" : "保持原尺寸")\n点击放大预览"
+      "\(job.inputURL.lastPathComponent)\n\(job.metadata.width) × \(job.metadata.height) · \(job.metadata.hasAlpha ? "透明" : "不透明")\n\(outputLayout == .miniProgramPanorama ? "将智能补边为 2823 × 1672 不透明 \(outputFormat.title)" : "保持原尺寸并输出 \(outputFormat.title)")\n点击放大预览"
     )
     .accessibilityLabel("预览 \(job.inputURL.lastPathComponent)")
     .accessibilityHint("打开大图预览")
@@ -458,6 +613,7 @@ private struct PreviewTile: View {
 private struct ImagePreviewSheet: View {
   let job: ImageJob
   let outputLayout: OutputLayout
+  let outputFormat: OutputFormat
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
@@ -469,8 +625,8 @@ private struct ImagePreviewSheet: View {
             .lineLimit(1)
           Text(
             outputLayout == .miniProgramPanorama
-              ? "智能补边预览 · 2823 × 1672 · 不透明 WebP · Q82"
-              : "\(job.metadata.width) × \(job.metadata.height) · \(job.metadata.hasAlpha ? "透明" : "不透明") · \(ByteCountFormatter.string(fromByteCount: job.metadata.fileSize, countStyle: .file))"
+              ? panoramaDescription
+              : "\(job.metadata.width) × \(job.metadata.height) · \(job.metadata.hasAlpha ? "透明" : "不透明") · 输出 \(outputFormat.title) · \(ByteCountFormatter.string(fromByteCount: job.metadata.fileSize, countStyle: .file))"
           )
           .font(.system(size: 12))
           .foregroundStyle(.secondary)
@@ -481,7 +637,10 @@ private struct ImagePreviewSheet: View {
       }
 
       ZStack {
-        PreviewBackdrop(hasTransparency: outputLayout == .original && job.metadata.hasAlpha)
+        PreviewBackdrop(
+          hasTransparency: outputFormat != .jpeg && outputLayout == .original
+            && job.metadata.hasAlpha
+        )
         if outputLayout == .miniProgramPanorama {
           SmartFillThumbnail(url: job.inputURL, maxPixelSize: 2_000)
         } else {
@@ -498,6 +657,11 @@ private struct ImagePreviewSheet: View {
     }
     .padding(24)
     .frame(minWidth: 700, minHeight: 520)
+  }
+
+  private var panoramaDescription: String {
+    let quality = outputFormat.supportsQualitySelection ? " · Q82" : " · 无损"
+    return "智能补边预览 · 2823 × 1672 · 不透明 \(outputFormat.title)\(quality)"
   }
 }
 

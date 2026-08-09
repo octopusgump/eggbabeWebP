@@ -103,6 +103,39 @@ struct WebPCoreTests {
     #expect(output.path == "/destination/characters/rabbit.webp")
   }
 
+  @Test("Output path uses the selected image format")
+  func outputPathUsesSelectedFormat() {
+    let input = URL(fileURLWithPath: "/source/characters/rabbit.png")
+    let base = URL(fileURLWithPath: "/source")
+    let destination = URL(fileURLWithPath: "/destination")
+
+    #expect(
+      ImageConverter.outputURL(
+        for: input, relativeTo: base, inside: destination, format: .jpeg
+      ).path == "/destination/characters/rabbit.jpg"
+    )
+    #expect(
+      ImageConverter.outputURL(
+        for: input, relativeTo: base, inside: destination, format: .png
+      ).path == "/destination/characters/rabbit.png"
+    )
+  }
+
+  @Test("Image scanner finds PNG and JPEG files")
+  func imageScannerFindsSupportedFormats() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("eggbabe-scanner-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    for name in ["one.png", "two.jpg", "three.jpeg", "ignored.txt"] {
+      #expect(FileManager.default.createFile(atPath: directory.appendingPathComponent(name).path, contents: Data()))
+    }
+
+    let files = try ImageScanner.files(in: directory, includeSubfolders: false)
+    #expect(files.map(\.lastPathComponent) == ["one.png", "three.jpeg", "two.jpg"])
+  }
+
   @Test("Space saving calculation")
   func spaceSavingCalculation() {
     #expect(WebPConverter.spaceSavingPercent(inputBytes: 1_000, outputBytes: 180) == 82)
@@ -202,6 +235,81 @@ struct WebPCoreTests {
     #expect(outputMetadata.height == 1672)
     #expect(!outputMetadata.hasAlpha)
     #expect(outputMetadata.fileSize <= 500_000)
+  }
+
+  @Test("Raster conversion creates transparent PNG and opaque JPEG")
+  func rasterConversionSupportsPNGAndJPEG() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("eggbabe-raster-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let input = directory.appendingPathComponent("source.png")
+    let pngOutput = directory.appendingPathComponent("compressed.png")
+    let jpegOutput = directory.appendingPathComponent("compressed.jpg")
+    try writePNG(to: input, hasAlpha: true, alphaValue: 160, width: 64, height: 40)
+    let inputMetadata = try ImageInspector.inspect(input)
+
+    let pngOutcome = try ImageConverter.convert(
+      ConversionRequest(
+        inputURL: input,
+        outputURL: pngOutput,
+        inputMetadata: inputMetadata,
+        profile: .quality88,
+        outputFormat: .png
+      ),
+      webPEncoderURL: nil
+    )
+    let jpegOutcome = try ImageConverter.convert(
+      ConversionRequest(
+        inputURL: input,
+        outputURL: jpegOutput,
+        inputMetadata: inputMetadata,
+        profile: .quality88,
+        outputFormat: .jpeg
+      ),
+      webPEncoderURL: nil
+    )
+
+    let pngMetadata = try ImageInspector.inspect(pngOutput)
+    let jpegMetadata = try ImageInspector.inspect(jpegOutput)
+    #expect(pngOutcome.status == .converted)
+    #expect(jpegOutcome.status == .converted)
+    #expect(pngMetadata.width == 64 && pngMetadata.height == 40)
+    #expect(pngMetadata.hasAlpha)
+    #expect(jpegMetadata.width == 64 && jpegMetadata.height == 40)
+    #expect(!jpegMetadata.hasAlpha)
+  }
+
+  @Test("Smart fill supports opaque JPEG and PNG panorama outputs")
+  func smartFillSupportsRasterFormats() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("eggbabe-raster-panorama-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let input = directory.appendingPathComponent("source.png")
+    try writePNG(to: input, hasAlpha: true, alphaValue: 180, width: 160, height: 90)
+    let inputMetadata = try ImageInspector.inspect(input)
+
+    for format in [OutputFormat.jpeg, .png] {
+      let output = directory.appendingPathComponent("panorama.\(format.fileExtension)")
+      _ = try ImageConverter.convert(
+        ConversionRequest(
+          inputURL: input,
+          outputURL: output,
+          inputMetadata: inputMetadata,
+          profile: .balanced,
+          outputLayout: .miniProgramPanorama,
+          outputFormat: format
+        ),
+        webPEncoderURL: nil
+      )
+      let metadata = try ImageInspector.inspect(output)
+      #expect(metadata.width == 2823)
+      #expect(metadata.height == 1672)
+      #expect(!metadata.hasAlpha)
+    }
   }
 
   @Test("Opaque pixels in an RGBA PNG are not treated as transparency")

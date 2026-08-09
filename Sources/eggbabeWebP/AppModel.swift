@@ -33,6 +33,9 @@ final class AppModel: ObservableObject {
   @Published var profile: ConversionProfile {
     didSet { UserDefaults.standard.set(profile.rawValue, forKey: Self.profileKey) }
   }
+  @Published var outputFormat: OutputFormat {
+    didSet { UserDefaults.standard.set(outputFormat.rawValue, forKey: Self.outputFormatKey) }
+  }
   @Published var outputLayout: OutputLayout = .original {
     didSet {
       if outputLayout == .miniProgramPanorama, profile != .balanced {
@@ -49,11 +52,16 @@ final class AppModel: ObservableObject {
   @Published var stopRequested = false
 
   private static let profileKey = "lastConversionProfile"
+  private static let outputFormatKey = "lastOutputFormat"
 
   init() {
     let stored = UserDefaults.standard.string(forKey: Self.profileKey)
     profile = ConversionProfile(rawValue: stored ?? "") ?? .defaultProfile
+    let storedFormat = UserDefaults.standard.string(forKey: Self.outputFormatKey)
+    outputFormat = OutputFormat(rawValue: storedFormat ?? "") ?? .webP
   }
+
+  var profileDetail: String { outputFormat.profileDetail(profile) }
 
   var totalInputBytes: Int64 {
     jobs.reduce(0) { $0 + $1.metadata.fileSize }
@@ -84,8 +92,8 @@ final class AppModel: ObservableObject {
 
   func chooseImages() {
     let panel = NSOpenPanel()
-    panel.title = "选择 PNG 图片"
-    panel.allowedContentTypes = [.png]
+    panel.title = "选择 PNG 或 JPEG 图片"
+    panel.allowedContentTypes = [.png, .jpeg]
     panel.allowsMultipleSelection = true
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
@@ -95,7 +103,7 @@ final class AppModel: ObservableObject {
 
   func chooseFolder() {
     let panel = NSOpenPanel()
-    panel.title = "选择包含 PNG 的文件夹"
+    panel.title = "选择包含图片的文件夹"
     panel.allowsMultipleSelection = false
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
@@ -105,7 +113,7 @@ final class AppModel: ObservableObject {
 
   func chooseOutputDirectory() {
     let panel = NSOpenPanel()
-    panel.title = "选择 WebP 输出文件夹"
+    panel.title = "选择压缩图片输出文件夹"
     panel.allowsMultipleSelection = false
     panel.canChooseFiles = false
     panel.canChooseDirectories = true
@@ -176,10 +184,10 @@ final class AppModel: ObservableObject {
     var files: [URL] = []
     for url in urls {
       if isDirectory(url) {
-        if let discovered = try? PNGScanner.files(in: url, includeSubfolders: includeSubfolders) {
+        if let discovered = try? ImageScanner.files(in: url, includeSubfolders: includeSubfolders) {
           files.append(contentsOf: discovered)
         }
-      } else if url.pathExtension.lowercased() == "png" {
+      } else if ImageScanner.supports(url) {
         files.append(url)
       }
     }
@@ -188,8 +196,8 @@ final class AppModel: ObservableObject {
 
   private func importFolder(_ directory: URL) async {
     let recursive = includeSubfolders
-    await scan(defaultOutput: directory.appendingPathComponent("WebP_输出", isDirectory: true)) {
-      let urls = try PNGScanner.files(in: directory, includeSubfolders: recursive)
+    await scan(defaultOutput: directory.appendingPathComponent("压缩图片_输出", isDirectory: true)) {
+      let urls = try ImageScanner.files(in: directory, includeSubfolders: recursive)
       return urls.compactMap { url in
         guard let metadata = try? ImageInspector.inspect(url) else { return nil }
         return ImageJob(inputURL: url, baseURL: directory, metadata: metadata)
@@ -198,15 +206,15 @@ final class AppModel: ObservableObject {
   }
 
   private func importFiles(_ urls: [URL]) async {
-    let pngURLs = Array(Set(urls.filter { $0.pathExtension.lowercased() == "png" }))
+    let imageURLs = Array(Set(urls.filter(ImageScanner.supports)))
       .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-    guard !pngURLs.isEmpty else {
-      statusMessage = "没有找到 PNG 图片。"
+    guard !imageURLs.isEmpty else {
+      statusMessage = "没有找到 PNG 或 JPEG 图片。"
       return
     }
-    let parent = pngURLs[0].deletingLastPathComponent()
-    await scan(defaultOutput: parent.appendingPathComponent("WebP_输出", isDirectory: true)) {
-      pngURLs.compactMap { url in
+    let parent = imageURLs[0].deletingLastPathComponent()
+    await scan(defaultOutput: parent.appendingPathComponent("压缩图片_输出", isDirectory: true)) {
+      imageURLs.compactMap { url in
         guard let metadata = try? ImageInspector.inspect(url) else { return nil }
         return ImageJob(inputURL: url, baseURL: url.deletingLastPathComponent(), metadata: metadata)
       }
@@ -225,19 +233,40 @@ final class AppModel: ObservableObject {
 
     switch result {
     case .success(let imported):
-      jobs = imported
-      outputDirectory = defaultOutput
+      guard !imported.isEmpty else {
+        statusMessage = "没有找到 PNG 或 JPEG 图片。"
+        return
+      }
+
+      let existingPaths = Set(jobs.map { $0.inputURL.standardizedFileURL.path })
+      let additions = imported.filter {
+        !existingPaths.contains($0.inputURL.standardizedFileURL.path)
+      }
+      guard !additions.isEmpty else {
+        statusMessage = "这些图片已经在当前批次中。"
+        return
+      }
+
+      for index in jobs.indices {
+        jobs[index].state = .ready
+      }
+      jobs.append(contentsOf: additions)
+      if outputDirectory == nil {
+        outputDirectory = defaultOutput
+      }
       completedCount = 0
-      statusMessage = imported.isEmpty ? "没有找到 PNG 图片。" : "已读取 \(imported.count) 张 PNG。"
+      statusMessage = jobs.count == additions.count
+        ? "已读取 \(jobs.count) 张图片。"
+        : "已添加 \(additions.count) 张，共 \(jobs.count) 张。"
     case .failure(let error):
-      jobs = []
       statusMessage = "读取失败：\(error.localizedDescription)"
     }
   }
 
   private func convertAll() async {
     guard let destination = outputDirectory else { return }
-    guard let encoder = WebPConverter.locateEncoder() else {
+    let encoder = outputFormat == .webP ? WebPConverter.locateEncoder() : nil
+    if outputFormat == .webP, encoder == nil {
       statusMessage = WebPConversionError.encoderNotFound.localizedDescription
       return
     }
@@ -250,21 +279,23 @@ final class AppModel: ObservableObject {
       if stopRequested { break }
       jobs[index].state = .converting
       let job = jobs[index]
-      let outputURL = WebPConverter.outputURL(
+      let outputURL = ImageConverter.outputURL(
         for: job.inputURL,
         relativeTo: job.baseURL,
-        inside: destination
+        inside: destination,
+        format: outputFormat
       )
       let request = ConversionRequest(
         inputURL: job.inputURL,
         outputURL: outputURL,
         inputMetadata: job.metadata,
         profile: profile,
-        outputLayout: outputLayout
+        outputLayout: outputLayout,
+        outputFormat: outputFormat
       )
 
       let result = await Task.detached {
-        Result { try WebPConverter.convert(request, using: encoder) }
+        Result { try ImageConverter.convert(request, webPEncoderURL: encoder) }
       }.value
 
       switch result {
@@ -283,7 +314,7 @@ final class AppModel: ObservableObject {
 
     isConverting = false
     if stopRequested {
-      statusMessage = "已停止；已完成的 WebP 均已保留。"
+      statusMessage = "已停止；已完成的图片均已保留。"
     } else {
       let failures = jobs.filter { if case .failed = $0.state { true } else { false } }.count
       statusMessage = failures == 0 ? "转换完成。" : "转换完成，\(failures) 张失败。"

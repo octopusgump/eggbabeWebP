@@ -25,6 +25,15 @@ public enum ConversionProfile: String, CaseIterable, Identifiable, Sendable {
     }
   }
 
+  public var qualityValue: Int {
+    switch self {
+    case .compact: 75
+    case .balanced: 82
+    case .quality88: 88
+    case .fidelity: 92
+    }
+  }
+
   public var title: String {
     switch self {
     case .balanced: "小程序推荐"
@@ -55,6 +64,60 @@ public enum ConversionProfile: String, CaseIterable, Identifiable, Sendable {
     switch self {
     case .balanced, .compact: 500_000
     case .quality88, .fidelity: nil
+    }
+  }
+}
+
+public enum OutputFormat: String, CaseIterable, Identifiable, Sendable {
+  case webP
+  case jpeg
+  case png
+
+  public var id: String { rawValue }
+
+  public var title: String {
+    switch self {
+    case .webP: "WebP"
+    case .jpeg: "JPEG"
+    case .png: "PNG"
+    }
+  }
+
+  public var fileExtension: String {
+    switch self {
+    case .webP: "webp"
+    case .jpeg: "jpg"
+    case .png: "png"
+    }
+  }
+
+  public var systemImage: String {
+    switch self {
+    case .webP: "sparkles.rectangle.stack"
+    case .jpeg: "photo"
+    case .png: "checkerboard.rectangle"
+    }
+  }
+
+  public var summary: String {
+    switch self {
+    case .webP: "体积更小，支持透明"
+    case .jpeg: "照片兼容性最好"
+    case .png: "无损保留像素与透明"
+    }
+  }
+
+  public var supportsQualitySelection: Bool { self != .png }
+
+  public func profileDetail(_ profile: ConversionProfile) -> String {
+    switch self {
+    case .webP:
+      return profile.detail
+    case .jpeg:
+      let suffix = profile.targetFileSize == nil ? "" : "；大图会继续优化体积"
+      return "使用 JPEG Q\(profile.qualityValue) 有损压缩\(suffix)。透明区域会铺成白色。"
+    case .png:
+      return "PNG 使用无损重新编码并移除非必要元数据；不会降低画质，质量档位不适用。"
     }
   }
 }
@@ -96,7 +159,7 @@ public enum OutputLayout: String, CaseIterable, Identifiable, Sendable {
     case .original:
       "只转换格式与压缩体积，不改变图片尺寸或透明通道。"
     case .miniProgramPanorama:
-      "完整保留原画面，智能补充上下或左右缺少的区域，输出 2823 × 1672 不透明 WebP。"
+      "完整保留原画面，智能补充上下或左右缺少的区域，输出 2823 × 1672 不透明图片。"
     }
   }
 
@@ -601,7 +664,13 @@ public enum SmartFillRenderer {
   }
 }
 
-public enum PNGScanner {
+public enum ImageScanner {
+  public static let supportedExtensions: Set<String> = ["png", "jpg", "jpeg"]
+
+  public static func supports(_ url: URL) -> Bool {
+    supportedExtensions.contains(url.pathExtension.lowercased())
+  }
+
   public static func files(in directory: URL, includeSubfolders: Bool) throws -> [URL] {
     let manager = FileManager.default
     let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isHiddenKey]
@@ -626,7 +695,7 @@ public enum PNGScanner {
 
     return
       urls
-      .filter { $0.pathExtension.lowercased() == "png" }
+      .filter(supports)
       .filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
       .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
   }
@@ -638,19 +707,22 @@ public struct ConversionRequest: Sendable {
   public let inputMetadata: ImageMetadata
   public let profile: ConversionProfile
   public let outputLayout: OutputLayout
+  public let outputFormat: OutputFormat
 
   public init(
     inputURL: URL,
     outputURL: URL,
     inputMetadata: ImageMetadata,
     profile: ConversionProfile,
-    outputLayout: OutputLayout = .original
+    outputLayout: OutputLayout = .original,
+    outputFormat: OutputFormat = .webP
   ) {
     self.inputURL = inputURL
     self.outputURL = outputURL
     self.inputMetadata = inputMetadata
     self.profile = profile
     self.outputLayout = outputLayout
+    self.outputFormat = outputFormat
   }
 }
 
@@ -713,13 +785,7 @@ public enum WebPConverter {
     case (.fidelity, true):
       options = ["-lossless", "-z", "6", "-exact", "-quiet"]
     default:
-      let quality: Int
-      switch profile {
-      case .balanced: quality = 82
-      case .compact: quality = 75
-      case .quality88: quality = 88
-      case .fidelity: quality = 92
-      }
+      let quality = profile.qualityValue
 
       var lossyOptions = ["-preset", "picture"]
       if let targetBytes {
@@ -740,7 +806,12 @@ public enum WebPConverter {
     return options + [inputPath, "-o", outputPath]
   }
 
-  public static func outputURL(for input: URL, relativeTo base: URL, inside destination: URL) -> URL
+  public static func outputURL(
+    for input: URL,
+    relativeTo base: URL,
+    inside destination: URL,
+    format: OutputFormat = .webP
+  ) -> URL
   {
     let basePath = base.standardizedFileURL.path
     let inputPath = input.standardizedFileURL.path
@@ -752,8 +823,9 @@ public enum WebPConverter {
       relativePath = input.lastPathComponent
     }
 
-    let webpPath = (relativePath as NSString).deletingPathExtension + ".webp"
-    return destination.appendingPathComponent(webpPath, isDirectory: false)
+    let outputPath =
+      (relativePath as NSString).deletingPathExtension + "." + format.fileExtension
+    return destination.appendingPathComponent(outputPath, isDirectory: false)
   }
 
   public static func spaceSavingPercent(inputBytes: Int64, outputBytes: Int64) -> Int? {
@@ -764,6 +836,9 @@ public enum WebPConverter {
   public static func convert(_ request: ConversionRequest, using encoderURL: URL) throws
     -> ConversionOutcome
   {
+    guard request.outputFormat == .webP else {
+      throw WebPConversionError.invalidOutput("cwebp 只能生成 WebP。")
+    }
     let manager = FileManager.default
 
     if manager.fileExists(atPath: request.outputURL.path) {
@@ -881,5 +956,245 @@ public enum WebPConverter {
     guard process.terminationStatus == 0 else {
       throw WebPConversionError.encoderFailed(errorText)
     }
+  }
+}
+
+public enum ImageConversionError: LocalizedError {
+  case webPEncoderMissing
+  case unsupportedFormat
+  case imageReadFailed
+  case imageWriteFailed(String)
+  case invalidOutput(String)
+
+  public var errorDescription: String? {
+    switch self {
+    case .webPEncoderMissing:
+      "找不到 cwebp。请先安装 WebP 工具。"
+    case .unsupportedFormat:
+      "不支持所选的输出格式。"
+    case .imageReadFailed:
+      "无法读取图片像素。"
+    case .imageWriteFailed(let format):
+      "无法写入 \(format) 图片。"
+    case .invalidOutput(let message):
+      "输出校验失败：\(message)"
+    }
+  }
+}
+
+public enum ImageConverter {
+  public static func outputURL(
+    for input: URL,
+    relativeTo base: URL,
+    inside destination: URL,
+    format: OutputFormat
+  ) -> URL {
+    WebPConverter.outputURL(
+      for: input,
+      relativeTo: base,
+      inside: destination,
+      format: format
+    )
+  }
+
+  public static func convert(
+    _ request: ConversionRequest,
+    webPEncoderURL: URL?
+  ) throws -> ConversionOutcome {
+    switch request.outputFormat {
+    case .webP:
+      guard let webPEncoderURL else { throw ImageConversionError.webPEncoderMissing }
+      return try WebPConverter.convert(request, using: webPEncoderURL)
+    case .jpeg, .png:
+      return try RasterImageConverter.convert(request)
+    }
+  }
+}
+
+public enum RasterImageConverter {
+  public static func convert(_ request: ConversionRequest) throws -> ConversionOutcome {
+    guard request.outputFormat == .jpeg || request.outputFormat == .png else {
+      throw ImageConversionError.unsupportedFormat
+    }
+
+    let manager = FileManager.default
+    if manager.fileExists(atPath: request.outputURL.path) {
+      let size =
+        try request.outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize.map(Int64.init) ?? 0
+      return ConversionOutcome(status: .skippedExisting, outputSize: size)
+    }
+
+    let parent = request.outputURL.deletingLastPathComponent()
+    try manager.createDirectory(at: parent, withIntermediateDirectories: true)
+    let basename = request.outputURL.deletingPathExtension().lastPathComponent
+    let temporaryURL = parent.appendingPathComponent(
+      ".\(basename).\(UUID().uuidString).part.\(request.outputFormat.fileExtension)"
+    )
+    let preparedInputURL = parent.appendingPathComponent(
+      ".\(basename).\(UUID().uuidString).smart-fill.png"
+    )
+
+    defer {
+      if manager.fileExists(atPath: temporaryURL.path) {
+        try? manager.removeItem(at: temporaryURL)
+      }
+      if manager.fileExists(atPath: preparedInputURL.path) {
+        try? manager.removeItem(at: preparedInputURL)
+      }
+    }
+
+    let sourceURL: URL
+    let sourceMetadata: ImageMetadata
+    if let targetSize = request.outputLayout.targetSize {
+      sourceMetadata = try SmartFillRenderer.render(
+        inputURL: request.inputURL,
+        outputURL: preparedInputURL,
+        targetSize: targetSize
+      )
+      sourceURL = preparedInputURL
+    } else {
+      sourceURL = request.inputURL
+      sourceMetadata = request.inputMetadata
+    }
+
+    guard
+      let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+      let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
+    else {
+      throw ImageConversionError.imageReadFailed
+    }
+
+    let image: CGImage
+    if request.outputFormat == .jpeg, sourceMetadata.hasAlpha {
+      image = try opaqueImage(decoded)
+    } else {
+      image = decoded
+    }
+
+    let qualities: [Int]
+    if request.outputFormat == .jpeg, request.profile.targetFileSize != nil {
+      qualities = stride(from: request.profile.qualityValue, through: 40, by: -6).map { $0 }
+    } else {
+      qualities = [request.profile.qualityValue]
+    }
+
+    var outputMetadata: ImageMetadata?
+    for quality in qualities {
+      if manager.fileExists(atPath: temporaryURL.path) {
+        try manager.removeItem(at: temporaryURL)
+      }
+      try encode(
+        image,
+        to: temporaryURL,
+        format: request.outputFormat,
+        quality: quality
+      )
+      let metadata = try ImageInspector.inspect(temporaryURL)
+      outputMetadata = metadata
+      guard let targetBytes = request.profile.targetFileSize else { break }
+      if metadata.fileSize <= targetBytes { break }
+    }
+
+    guard let outputMetadata else {
+      throw ImageConversionError.imageWriteFailed(request.outputFormat.title)
+    }
+    let expectedSize = request.outputLayout.targetSize
+      ?? PixelSize(width: request.inputMetadata.width, height: request.inputMetadata.height)
+    guard outputMetadata.width == expectedSize.width,
+      outputMetadata.height == expectedSize.height
+    else {
+      throw ImageConversionError.invalidOutput(
+        "图片尺寸不是 \(expectedSize.width) × \(expectedSize.height)。"
+      )
+    }
+    if request.outputFormat == .png,
+      request.outputLayout == .original,
+      request.inputMetadata.hasAlpha,
+      !outputMetadata.hasAlpha
+    {
+      throw ImageConversionError.invalidOutput("PNG 透明通道未保留。")
+    }
+    if request.outputFormat == .jpeg, outputMetadata.hasAlpha {
+      throw ImageConversionError.invalidOutput("JPEG 不应包含透明通道。")
+    }
+    if request.outputLayout == .miniProgramPanorama, outputMetadata.hasAlpha {
+      throw ImageConversionError.invalidOutput("小程序三屏全景必须是不透明图片。")
+    }
+    guard outputMetadata.fileSize > 0 else {
+      throw ImageConversionError.invalidOutput("文件为空。")
+    }
+    if request.outputFormat == .jpeg,
+      let maximumBytes = request.profile.maximumFileSize,
+      outputMetadata.fileSize > maximumBytes
+    {
+      throw ImageConversionError.invalidOutput("无法在当前尺寸下压缩到 500 KB 以下。")
+    }
+
+    try manager.moveItem(at: temporaryURL, to: request.outputURL)
+    return ConversionOutcome(status: .converted, outputSize: outputMetadata.fileSize)
+  }
+
+  private static func encode(
+    _ image: CGImage,
+    to url: URL,
+    format: OutputFormat,
+    quality: Int
+  ) throws {
+    let type: UTType
+    switch format {
+    case .jpeg: type = .jpeg
+    case .png: type = .png
+    case .webP: throw ImageConversionError.unsupportedFormat
+    }
+    guard
+      let destination = CGImageDestinationCreateWithURL(
+        url as CFURL,
+        type.identifier as CFString,
+        1,
+        nil
+      )
+    else {
+      throw ImageConversionError.imageWriteFailed(format.title)
+    }
+
+    let properties: CFDictionary?
+    if format == .jpeg {
+      properties = [
+        kCGImageDestinationLossyCompressionQuality: Double(quality) / 100.0
+      ] as CFDictionary
+    } else {
+      properties = nil
+    }
+    CGImageDestinationAddImage(destination, image, properties)
+    guard CGImageDestinationFinalize(destination) else {
+      throw ImageConversionError.imageWriteFailed(format.title)
+    }
+  }
+
+  private static func opaqueImage(_ source: CGImage) throws -> CGImage {
+    let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(
+      CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+    )
+    guard
+      let context = CGContext(
+        data: nil,
+        width: source.width,
+        height: source.height,
+        bitsPerComponent: 8,
+        bytesPerRow: source.width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: bitmapInfo.rawValue
+      )
+    else {
+      throw ImageConversionError.imageWriteFailed("JPEG")
+    }
+    context.setFillColor(CGColor(gray: 1, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: source.width, height: source.height))
+    context.interpolationQuality = .high
+    context.draw(source, in: CGRect(x: 0, y: 0, width: source.width, height: source.height))
+    guard let image = context.makeImage() else {
+      throw ImageConversionError.imageWriteFailed("JPEG")
+    }
+    return image
   }
 }
