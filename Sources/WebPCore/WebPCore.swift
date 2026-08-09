@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 public enum ConversionProfile: String, CaseIterable, Identifiable, Sendable {
   case balanced
@@ -55,6 +56,91 @@ public enum ConversionProfile: String, CaseIterable, Identifiable, Sendable {
     case .balanced, .compact: 500_000
     case .quality88, .fidelity: nil
     }
+  }
+}
+
+public struct PixelSize: Sendable, Equatable {
+  public let width: Int
+  public let height: Int
+
+  public init(width: Int, height: Int) {
+    self.width = width
+    self.height = height
+  }
+
+  public static let miniProgramPanorama = PixelSize(width: 2823, height: 1672)
+}
+
+public enum OutputLayout: String, CaseIterable, Identifiable, Sendable {
+  case original
+  case miniProgramPanorama
+
+  public var id: String { rawValue }
+
+  public var title: String {
+    switch self {
+    case .original: "保持原尺寸"
+    case .miniProgramPanorama: "小程序三屏全景"
+    }
+  }
+
+  public var shortLabel: String {
+    switch self {
+    case .original: "原尺寸"
+    case .miniProgramPanorama: "2823 × 1672"
+    }
+  }
+
+  public var detail: String {
+    switch self {
+    case .original:
+      "只转换格式与压缩体积，不改变图片尺寸或透明通道。"
+    case .miniProgramPanorama:
+      "完整保留原画面，智能补充上下或左右缺少的区域，输出 2823 × 1672 不透明 WebP。"
+    }
+  }
+
+  public var targetSize: PixelSize? {
+    switch self {
+    case .original: nil
+    case .miniProgramPanorama: .miniProgramPanorama
+    }
+  }
+}
+
+public struct SmartFillGeometry: Sendable, Equatable {
+  public let targetSize: PixelSize
+  public let fittedWidth: Int
+  public let fittedHeight: Int
+  public let horizontalPadding: Int
+  public let verticalPadding: Int
+
+  public static func plan(inputSize: PixelSize, targetSize: PixelSize) -> SmartFillGeometry {
+    guard inputSize.width > 0, inputSize.height > 0,
+      targetSize.width > 0, targetSize.height > 0
+    else {
+      return SmartFillGeometry(
+        targetSize: targetSize,
+        fittedWidth: 0,
+        fittedHeight: 0,
+        horizontalPadding: 0,
+        verticalPadding: 0
+      )
+    }
+
+    let scale = min(
+      Double(targetSize.width) / Double(inputSize.width),
+      Double(targetSize.height) / Double(inputSize.height)
+    )
+    let fittedWidth = min(targetSize.width, Int((Double(inputSize.width) * scale).rounded()))
+    let fittedHeight = min(targetSize.height, Int((Double(inputSize.height) * scale).rounded()))
+    return SmartFillGeometry(
+      targetSize: targetSize,
+      fittedWidth: fittedWidth,
+      fittedHeight: fittedHeight,
+      horizontalPadding: max(0, targetSize.width - fittedWidth),
+      verticalPadding: max(0, targetSize.height - fittedHeight)
+    )
   }
 }
 
@@ -168,6 +254,353 @@ public enum ImageInspector {
   }
 }
 
+public enum SmartFillError: LocalizedError {
+  case unreadable(URL)
+  case renderingFailed
+  case writeFailed(URL)
+
+  public var errorDescription: String? {
+    switch self {
+    case .unreadable(let url): "无法为图片补边：\(url.lastPathComponent)"
+    case .renderingFailed: "智能补边渲染失败。"
+    case .writeFailed(let url): "无法写入智能补边图片：\(url.lastPathComponent)"
+    }
+  }
+}
+
+public enum SmartFillRenderer {
+  public static func render(
+    inputURL: URL,
+    outputURL: URL,
+    targetSize: PixelSize = .miniProgramPanorama
+  ) throws -> ImageMetadata {
+    let rendered = try renderedImage(inputURL: inputURL, targetSize: targetSize)
+    guard
+      let destination = CGImageDestinationCreateWithURL(
+        outputURL as CFURL,
+        UTType.png.identifier as CFString,
+        1,
+        nil
+      )
+    else {
+      throw SmartFillError.writeFailed(outputURL)
+    }
+    CGImageDestinationAddImage(destination, rendered, nil)
+    guard CGImageDestinationFinalize(destination) else {
+      throw SmartFillError.writeFailed(outputURL)
+    }
+    return try ImageInspector.inspect(outputURL)
+  }
+
+  public static func renderedImage(
+    inputURL: URL,
+    targetSize: PixelSize = .miniProgramPanorama
+  ) throws -> CGImage {
+    guard
+      let imageSource = CGImageSourceCreateWithURL(inputURL as CFURL, nil),
+      let source = CGImageSourceCreateImageAtIndex(imageSource, 0, nil)
+    else {
+      throw SmartFillError.unreadable(inputURL)
+    }
+    let targetRect = CGRect(
+      x: 0,
+      y: 0,
+      width: targetSize.width,
+      height: targetSize.height
+    )
+    guard let context = opaqueContext(size: targetSize) else {
+      throw SmartFillError.renderingFailed
+    }
+
+    context.setFillColor(CGColor(gray: 1, alpha: 1))
+    context.fill(targetRect)
+    let plan = SmartFillGeometry.plan(
+      inputSize: PixelSize(width: source.width, height: source.height),
+      targetSize: targetSize
+    )
+    let paddingFraction = max(
+      CGFloat(plan.horizontalPadding) / max(1, targetRect.width),
+      CGFloat(plan.verticalPadding) / max(1, targetRect.height)
+    )
+    if paddingFraction <= 0.12 {
+      let fitted = try fittedImage(
+        source,
+        size: PixelSize(width: plan.fittedWidth, height: plan.fittedHeight)
+      )
+      drawProtectedCenter(fitted, in: targetRect, on: context)
+    } else {
+      try drawSoftBackground(source, in: targetRect, on: context)
+      let sourceSize = CGSize(width: source.width, height: source.height)
+      let fittedRect = aspectRect(source: sourceSize, target: targetRect, fill: false)
+      drawMirroredEdges(source, fitted: fittedRect, target: targetRect, on: context)
+      context.interpolationQuality = .high
+      context.draw(source, in: fittedRect)
+    }
+
+    guard let rendered = context.makeImage() else {
+      throw SmartFillError.renderingFailed
+    }
+    return rendered
+  }
+
+  private static func opaqueContext(size: PixelSize) -> CGContext? {
+    guard size.width > 0, size.height > 0 else { return nil }
+    let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue
+      | CGImageAlphaInfo.noneSkipLast.rawValue
+    return CGContext(
+      data: nil,
+      width: size.width,
+      height: size.height,
+      bitsPerComponent: 8,
+      bytesPerRow: size.width * 4,
+      space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: bitmapInfo
+    )
+  }
+
+  private static func fittedImage(_ source: CGImage, size: PixelSize) throws -> CGImage {
+    guard let context = opaqueContext(size: size) else {
+      throw SmartFillError.renderingFailed
+    }
+    let rect = CGRect(x: 0, y: 0, width: size.width, height: size.height)
+    context.setFillColor(CGColor(gray: 1, alpha: 1))
+    context.fill(rect)
+    context.interpolationQuality = .high
+    context.draw(source, in: rect)
+    guard let image = context.makeImage() else {
+      throw SmartFillError.renderingFailed
+    }
+    return image
+  }
+
+  private static func drawProtectedCenter(
+    _ image: CGImage,
+    in target: CGRect,
+    on context: CGContext
+  ) {
+    let sourceWidth = CGFloat(image.width)
+    let sourceHeight = CGFloat(image.height)
+    let horizontalExtra = max(0, target.width - sourceWidth)
+    let verticalExtra = max(0, target.height - sourceHeight)
+    context.interpolationQuality = .high
+
+    if verticalExtra >= horizontalExtra, verticalExtra > 0.5 {
+      let band = max(1, (sourceHeight * 0.19).rounded())
+      let middle = max(1, sourceHeight - band * 2)
+      let lowerOutput = band + floor(verticalExtra / 2)
+      let upperOutput = band + ceil(verticalExtra / 2)
+      let x = target.midX - sourceWidth / 2
+
+      context.saveGState()
+      context.clip(to: CGRect(x: x, y: target.minY, width: sourceWidth, height: lowerOutput))
+      let lowerScale = lowerOutput / band
+      context.draw(
+        image,
+        in: CGRect(x: x, y: target.minY, width: sourceWidth, height: sourceHeight * lowerScale)
+      )
+      context.restoreGState()
+
+      context.saveGState()
+      context.clip(
+        to: CGRect(x: x, y: target.minY + lowerOutput, width: sourceWidth, height: middle)
+      )
+      context.draw(
+        image,
+        in: CGRect(x: x, y: target.minY + lowerOutput - band, width: sourceWidth, height: sourceHeight)
+      )
+      context.restoreGState()
+
+      context.saveGState()
+      let upperStart = target.maxY - upperOutput
+      context.clip(to: CGRect(x: x, y: upperStart, width: sourceWidth, height: upperOutput))
+      let upperScale = upperOutput / band
+      context.draw(
+        image,
+        in: CGRect(
+          x: x,
+          y: target.maxY - sourceHeight * upperScale,
+          width: sourceWidth,
+          height: sourceHeight * upperScale
+        )
+      )
+      context.restoreGState()
+      return
+    }
+
+    if horizontalExtra > 0.5 {
+      let band = max(1, (sourceWidth * 0.19).rounded())
+      let middle = max(1, sourceWidth - band * 2)
+      let leftOutput = band + floor(horizontalExtra / 2)
+      let rightOutput = band + ceil(horizontalExtra / 2)
+      let y = target.midY - sourceHeight / 2
+
+      context.saveGState()
+      context.clip(to: CGRect(x: target.minX, y: y, width: leftOutput, height: sourceHeight))
+      let leftScale = leftOutput / band
+      context.draw(
+        image,
+        in: CGRect(x: target.minX, y: y, width: sourceWidth * leftScale, height: sourceHeight)
+      )
+      context.restoreGState()
+
+      context.saveGState()
+      context.clip(
+        to: CGRect(x: target.minX + leftOutput, y: y, width: middle, height: sourceHeight)
+      )
+      context.draw(
+        image,
+        in: CGRect(x: target.minX + leftOutput - band, y: y, width: sourceWidth, height: sourceHeight)
+      )
+      context.restoreGState()
+
+      context.saveGState()
+      let rightStart = target.maxX - rightOutput
+      context.clip(to: CGRect(x: rightStart, y: y, width: rightOutput, height: sourceHeight))
+      let rightScale = rightOutput / band
+      context.draw(
+        image,
+        in: CGRect(
+          x: target.maxX - sourceWidth * rightScale,
+          y: y,
+          width: sourceWidth * rightScale,
+          height: sourceHeight
+        )
+      )
+      context.restoreGState()
+      return
+    }
+
+    context.draw(
+      image,
+      in: CGRect(
+        x: target.midX - sourceWidth / 2,
+        y: target.midY - sourceHeight / 2,
+        width: sourceWidth,
+        height: sourceHeight
+      )
+    )
+  }
+
+  private static func drawSoftBackground(
+    _ image: CGImage,
+    in target: CGRect,
+    on context: CGContext
+  ) throws {
+    let reduction: CGFloat = 18
+    let previewSize = PixelSize(
+      width: max(24, Int((target.width / reduction).rounded())),
+      height: max(24, Int((target.height / reduction).rounded()))
+    )
+    guard let previewContext = opaqueContext(size: previewSize) else {
+      throw SmartFillError.renderingFailed
+    }
+    let previewRect = CGRect(x: 0, y: 0, width: previewSize.width, height: previewSize.height)
+    previewContext.setFillColor(CGColor(gray: 1, alpha: 1))
+    previewContext.fill(previewRect)
+    previewContext.interpolationQuality = .high
+    previewContext.draw(
+      image,
+      in: aspectRect(
+        source: CGSize(width: image.width, height: image.height),
+        target: previewRect,
+        fill: true
+      )
+    )
+    guard let preview = previewContext.makeImage() else {
+      throw SmartFillError.renderingFailed
+    }
+    context.interpolationQuality = .high
+    context.draw(preview, in: target)
+  }
+
+  private static func drawMirroredEdges(
+    _ image: CGImage,
+    fitted: CGRect,
+    target: CGRect,
+    on context: CGContext
+  ) {
+    context.interpolationQuality = .high
+
+    if fitted.minY > target.minY + 0.5 {
+      context.saveGState()
+      context.clip(
+        to: CGRect(
+          x: target.minX,
+          y: target.minY,
+          width: target.width,
+          height: fitted.minY - target.minY
+        )
+      )
+      context.translateBy(x: 0, y: fitted.minY * 2)
+      context.scaleBy(x: 1, y: -1)
+      context.draw(image, in: fitted)
+      context.restoreGState()
+    }
+
+    if fitted.maxY < target.maxY - 0.5 {
+      context.saveGState()
+      context.clip(
+        to: CGRect(
+          x: target.minX,
+          y: fitted.maxY,
+          width: target.width,
+          height: target.maxY - fitted.maxY
+        )
+      )
+      context.translateBy(x: 0, y: fitted.maxY * 2)
+      context.scaleBy(x: 1, y: -1)
+      context.draw(image, in: fitted)
+      context.restoreGState()
+    }
+
+    if fitted.minX > target.minX + 0.5 {
+      context.saveGState()
+      context.clip(
+        to: CGRect(
+          x: target.minX,
+          y: target.minY,
+          width: fitted.minX - target.minX,
+          height: target.height
+        )
+      )
+      context.translateBy(x: fitted.minX * 2, y: 0)
+      context.scaleBy(x: -1, y: 1)
+      context.draw(image, in: fitted)
+      context.restoreGState()
+    }
+
+    if fitted.maxX < target.maxX - 0.5 {
+      context.saveGState()
+      context.clip(
+        to: CGRect(
+          x: fitted.maxX,
+          y: target.minY,
+          width: target.maxX - fitted.maxX,
+          height: target.height
+        )
+      )
+      context.translateBy(x: fitted.maxX * 2, y: 0)
+      context.scaleBy(x: -1, y: 1)
+      context.draw(image, in: fitted)
+      context.restoreGState()
+    }
+  }
+
+  private static func aspectRect(source: CGSize, target: CGRect, fill: Bool) -> CGRect {
+    guard source.width > 0, source.height > 0 else { return target }
+    let widthScale = target.width / source.width
+    let heightScale = target.height / source.height
+    let scale = fill ? max(widthScale, heightScale) : min(widthScale, heightScale)
+    let size = CGSize(width: source.width * scale, height: source.height * scale)
+    return CGRect(
+      x: target.midX - size.width / 2,
+      y: target.midY - size.height / 2,
+      width: size.width,
+      height: size.height
+    )
+  }
+}
+
 public enum PNGScanner {
   public static func files(in directory: URL, includeSubfolders: Bool) throws -> [URL] {
     let manager = FileManager.default
@@ -204,14 +637,20 @@ public struct ConversionRequest: Sendable {
   public let outputURL: URL
   public let inputMetadata: ImageMetadata
   public let profile: ConversionProfile
+  public let outputLayout: OutputLayout
 
   public init(
-    inputURL: URL, outputURL: URL, inputMetadata: ImageMetadata, profile: ConversionProfile
+    inputURL: URL,
+    outputURL: URL,
+    inputMetadata: ImageMetadata,
+    profile: ConversionProfile,
+    outputLayout: OutputLayout = .original
   ) {
     self.inputURL = inputURL
     self.outputURL = outputURL
     self.inputMetadata = inputMetadata
     self.profile = profile
+    self.outputLayout = outputLayout
   }
 }
 
@@ -339,19 +778,39 @@ public enum WebPConverter {
     let temporaryURL = parent.appendingPathComponent(
       ".\(request.outputURL.deletingPathExtension().lastPathComponent).\(UUID().uuidString).part.webp"
     )
+    let preparedInputURL = parent.appendingPathComponent(
+      ".\(request.outputURL.deletingPathExtension().lastPathComponent).\(UUID().uuidString).smart-fill.png"
+    )
 
     defer {
       if manager.fileExists(atPath: temporaryURL.path) {
         try? manager.removeItem(at: temporaryURL)
       }
+      if manager.fileExists(atPath: preparedInputURL.path) {
+        try? manager.removeItem(at: preparedInputURL)
+      }
+    }
+
+    let encoderInputURL: URL
+    let encoderInputMetadata: ImageMetadata
+    if let targetSize = request.outputLayout.targetSize {
+      encoderInputMetadata = try SmartFillRenderer.render(
+        inputURL: request.inputURL,
+        outputURL: preparedInputURL,
+        targetSize: targetSize
+      )
+      encoderInputURL = preparedInputURL
+    } else {
+      encoderInputMetadata = request.inputMetadata
+      encoderInputURL = request.inputURL
     }
 
     try runEncoder(
       encoderURL: encoderURL,
       arguments: arguments(
         profile: request.profile,
-        hasAlpha: request.inputMetadata.hasAlpha,
-        inputPath: request.inputURL.path,
+        hasAlpha: encoderInputMetadata.hasAlpha,
+        inputPath: encoderInputURL.path,
         outputPath: temporaryURL.path
       )
     )
@@ -365,8 +824,8 @@ public enum WebPConverter {
         encoderURL: encoderURL,
         arguments: arguments(
           profile: request.profile,
-          hasAlpha: request.inputMetadata.hasAlpha,
-          inputPath: request.inputURL.path,
+          hasAlpha: encoderInputMetadata.hasAlpha,
+          inputPath: encoderInputURL.path,
           outputPath: temporaryURL.path,
           targetBytes: targetBytes
         )
@@ -374,13 +833,20 @@ public enum WebPConverter {
       outputMetadata = try ImageInspector.inspect(temporaryURL)
     }
 
-    guard outputMetadata.width == request.inputMetadata.width,
-      outputMetadata.height == request.inputMetadata.height
+    let expectedSize = request.outputLayout.targetSize
+      ?? PixelSize(width: request.inputMetadata.width, height: request.inputMetadata.height)
+    guard outputMetadata.width == expectedSize.width,
+      outputMetadata.height == expectedSize.height
     else {
-      throw WebPConversionError.invalidOutput("图片尺寸发生变化。")
+      throw WebPConversionError.invalidOutput(
+        "图片尺寸不是 \(expectedSize.width) × \(expectedSize.height)。"
+      )
     }
-    if request.inputMetadata.hasAlpha && !outputMetadata.hasAlpha {
+    if request.outputLayout == .original && request.inputMetadata.hasAlpha && !outputMetadata.hasAlpha {
       throw WebPConversionError.alphaLost
+    }
+    if request.outputLayout == .miniProgramPanorama && outputMetadata.hasAlpha {
+      throw WebPConversionError.invalidOutput("小程序三屏全景必须是不透明图片。")
     }
     guard outputMetadata.fileSize > 0 else {
       throw WebPConversionError.invalidOutput("文件为空。")

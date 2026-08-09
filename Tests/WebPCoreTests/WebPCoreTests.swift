@@ -109,6 +109,40 @@ struct WebPCoreTests {
     #expect(WebPConverter.spaceSavingPercent(inputBytes: 0, outputBytes: 0) == nil)
   }
 
+  @Test("Smart fill keeps the full 16:9 image and adds vertical canvas")
+  func smartFillGeometryAddsVerticalCanvas() {
+    let plan = SmartFillGeometry.plan(
+      inputSize: PixelSize(width: 2816, height: 1584),
+      targetSize: .miniProgramPanorama
+    )
+
+    #expect(plan.fittedWidth == 2823)
+    #expect(plan.fittedHeight == 1588)
+    #expect(plan.horizontalPadding == 0)
+    #expect(plan.verticalPadding == 84)
+  }
+
+  @Test("Smart fill renderer creates an opaque target-sized PNG")
+  func smartFillRendererCreatesOpaqueTarget() throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("eggbabe-smart-fill-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let input = directory.appendingPathComponent("wide-transparent.png")
+    let output = directory.appendingPathComponent("filled.png")
+    try writePNG(to: input, hasAlpha: true, alphaValue: 160, width: 160, height: 90)
+    let metadata = try SmartFillRenderer.render(
+      inputURL: input,
+      outputURL: output,
+      targetSize: PixelSize(width: 160, height: 100)
+    )
+
+    #expect(metadata.width == 160)
+    #expect(metadata.height == 100)
+    #expect(!metadata.hasAlpha)
+  }
+
   @Test("Real encoder preserves dimensions and alpha")
   func realEncoderPreservesDimensionsAndAlpha() throws {
     let encoder = try #require(WebPConverter.locateEncoder())
@@ -139,6 +173,37 @@ struct WebPCoreTests {
     #expect(outputMetadata.fileSize > 0)
   }
 
+  @Test("Panorama conversion outputs an opaque 2823 by 1672 WebP")
+  func panoramaConversionProducesRuntimeAsset() throws {
+    let encoder = try #require(WebPConverter.locateEncoder())
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("eggbabe-panorama-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let input = directory.appendingPathComponent("source.png")
+    let output = directory.appendingPathComponent("panorama.webp")
+    try writePNG(to: input, hasAlpha: true, alphaValue: 190, width: 160, height: 90)
+    let inputMetadata = try ImageInspector.inspect(input)
+    let outcome = try WebPConverter.convert(
+      ConversionRequest(
+        inputURL: input,
+        outputURL: output,
+        inputMetadata: inputMetadata,
+        profile: .balanced,
+        outputLayout: .miniProgramPanorama
+      ),
+      using: encoder
+    )
+    let outputMetadata = try ImageInspector.inspect(output)
+
+    #expect(outcome.status == .converted)
+    #expect(outputMetadata.width == 2823)
+    #expect(outputMetadata.height == 1672)
+    #expect(!outputMetadata.hasAlpha)
+    #expect(outputMetadata.fileSize <= 500_000)
+  }
+
   @Test("Opaque pixels in an RGBA PNG are not treated as transparency")
   func opaqueRGBAIsNotTreatedAsTransparency() throws {
     let directory = FileManager.default.temporaryDirectory
@@ -154,22 +219,26 @@ struct WebPCoreTests {
     #expect(!metadata.hasAlpha)
   }
 
-  private func writePNG(to url: URL, hasAlpha: Bool, alphaValue: UInt8 = 128) throws {
+  private func writePNG(
+    to url: URL,
+    hasAlpha: Bool,
+    alphaValue: UInt8 = 128,
+    width: Int = 2,
+    height: Int = 2
+  ) throws {
     let alpha = hasAlpha ? alphaValue : 255
-    let pixels: [UInt8] =
-      hasAlpha
-      ? [alpha, 0, 0, alpha, 0, alpha, 0, alpha, 0, 0, alpha, alpha, alpha, alpha, alpha, alpha]
-      : [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]
-    let alphaInfo: CGImageAlphaInfo = hasAlpha ? .premultipliedLast : .noneSkipLast
+    let pixel: [UInt8] = [208, 128, 80, alpha]
+    let pixels: [UInt8] = Array(repeating: pixel, count: width * height).flatMap { $0 }
+    let alphaInfo: CGImageAlphaInfo = hasAlpha ? .last : .noneSkipLast
     let bitmapInfo = CGBitmapInfo.byteOrder32Big.union(CGBitmapInfo(rawValue: alphaInfo.rawValue))
     let provider = try #require(CGDataProvider(data: Data(pixels) as CFData))
     let image = try #require(
       CGImage(
-        width: 2,
-        height: 2,
+        width: width,
+        height: height,
         bitsPerComponent: 8,
         bitsPerPixel: 32,
-        bytesPerRow: 8,
+        bytesPerRow: width * 4,
         space: CGColorSpaceCreateDeviceRGB(),
         bitmapInfo: bitmapInfo,
         provider: provider,
